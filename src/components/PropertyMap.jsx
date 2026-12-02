@@ -81,7 +81,12 @@ export default function PropertyMap({ address, parcel, pois = [], lotSqft = null
       map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-right')
 
       const ring = (r) => r.map(([la, ln]) => [ln, la])
-      const parcelGeo = parcel?.rings?.length ? { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: parcel.rings.map(ring) } } : null
+      // Lots the owner chose come as `parts` (one polygon each, so lot lines show); a single lot is one Polygon.
+      const parcelGeo = parcel?.parts?.length
+        ? { type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: parcel.parts.map((rings) => rings.map(ring)) } }
+        : parcel?.rings?.length
+          ? { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: parcel.rings.map(ring) } }
+          : null
       map.on('style.load', () => {
         if (!parcelGeo || map.getSource('parcel')) return
         map.addSource('parcel', { type: 'geojson', data: parcelGeo })
@@ -133,7 +138,7 @@ export default function PropertyMap({ address, parcel, pois = [], lotSqft = null
       }
 
       const boundsOf = (pts) => pts.reduce((b, pt) => b.extend(pt), new mapboxgl.LngLatBounds(pts[0], pts[0]))
-      const parcelPts = parcelGeo ? parcelGeo.geometry.coordinates.flat() : null
+      const parcelPts = parcelGeo ? parcelGeo.geometry.coordinates.flat(parcelGeo.geometry.type === 'MultiPolygon' ? 2 : 1) : null
       const siteView = () => (parcelPts ? map.fitBounds(boundsOf(parcelPts), { padding: 70, maxZoom: 19.2 }) : map.easeTo({ center: home, zoom: 18 }))
       const areaView = (opts = {}) => (near.length > 1 ? map.fitBounds(boundsOf(near), { padding: 70, maxZoom: 14, ...opts }) : map.easeTo({ center: home, zoom: 13.5, ...opts }))
       const wideView = () => (all.length > 1 ? map.fitBounds(boundsOf(all), { padding: 60, maxZoom: 13 }) : map.easeTo({ center: home, zoom: 11 }))
