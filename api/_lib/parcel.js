@@ -28,9 +28,12 @@ export function ringAreaSqft(ring) {
   return Math.abs(a / 2) * 10.7639
 }
 
-export async function parcelFor(addr) {
-  const p = PROVIDERS.find((x) => x.match(addr))
-  if (!p) return null
+// Geocoders put the pin on the street frontage or an interpolated point, which is
+// often a few metres outside every lot. So: try the exact point first, then widen to
+// a small buffer and choose the lot that best matches the address.
+const BUFFER_METERS = 20
+
+async function queryParcels(p, addr, buffer) {
   const q = new URLSearchParams({
     geometry: `${addr.lng},${addr.lat}`,
     geometryType: 'esriGeometryPoint',
@@ -41,12 +44,46 @@ export async function parcelFor(addr) {
     outSR: '4326',
     f: 'json',
   })
+  if (buffer) {
+    q.set('distance', String(buffer))
+    q.set('units', 'esriSRUnit_Meter')
+  }
+  const r = await fetchWithTimeout(`${p.url}?${q}`, {}, 12000)
+  if (!r.ok) return []
+  const d = await r.json()
+  return (d.features || []).filter((f) => f?.geometry?.rings?.length)
+}
+
+// Best lot among the candidates: the one whose site address starts with the house
+// number and street, then the one closest to the pin.
+function pickFeature(features, addr, p) {
+  if (features.length <= 1) return features[0] || null
+  const num = String(addr.streetNumber || '').toLowerCase()
+  const word = String(addr.route || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .find((w) => w.length > 2 && !/^(north|south|east|west|street|avenue|drive|road|lane|court|place|boulevard)$/.test(w))
+  const dist = (f) => {
+    const pts = f.geometry.rings[0]
+    const cx = pts.reduce((s, q) => s + q[0], 0) / pts.length
+    const cy = pts.reduce((s, q) => s + q[1], 0) / pts.length
+    return Math.hypot((cx - addr.lng) * Math.cos((addr.lat * Math.PI) / 180), cy - addr.lat)
+  }
+  const matches = (f) => {
+    const a = String(f.attributes?.[p.addressField] || '').toLowerCase()
+    return Boolean(num) && a.startsWith(`${num} `) && (!word || a.includes(word))
+  }
+  return [...features].sort((x, y) => Number(matches(y)) - Number(matches(x)) || dist(x) - dist(y))[0]
+}
+
+export async function parcelFor(addr) {
+  const p = PROVIDERS.find((x) => x.match(addr))
+  if (!p) return null
   try {
-    const r = await fetchWithTimeout(`${p.url}?${q}`, {}, 12000)
-    if (!r.ok) return null
-    const d = await r.json()
-    const f = d.features?.[0]
-    if (!f?.geometry?.rings?.length) return null
+    let features = await queryParcels(p, addr, 0)
+    if (!features.length) features = await queryParcels(p, addr, BUFFER_METERS)
+    const f = pickFeature(features, addr, p)
+    if (!f) return null
     // Esri rings are [x=lng, y=lat]; stored as [lat, lng] (PropertyMap flips them for Mapbox).
     const rings = f.geometry.rings.map((ring) => ring.map(([x, y]) => [y, x]))
     const areaSqft = Math.round(rings.reduce((s, ring) => s + ringAreaSqft(ring), 0))
