@@ -99,3 +99,42 @@ export async function parcelFor(addr) {
     return null
   }
 }
+
+// Redraw a home from the lots the owner names (APNs), e.g. where the geocoded pin picked
+// the wrong lot or the house sits on several. Each lot stays its own polygon in `parts`
+// so the lot lines between them show; `rings` holds all of them for older readers.
+export const APN_FORMAT = /^\d{3}-\d{3}-\d{2}$/
+
+export async function parcelByApns(addr, apns) {
+  const p = PROVIDERS.find((x) => x.match(addr))
+  if (!p) return null
+  const list = [...new Set((apns || []).map((a) => String(a).trim()))].filter((a) => APN_FORMAT.test(a)).slice(0, 12)
+  if (!list.length) return null
+  const q = new URLSearchParams({
+    where: `${p.apnField} in (${list.map((a) => `'${a}'`).join(',')})`,
+    outFields: `${p.apnField},${p.addressField}`,
+    returnGeometry: 'true',
+    outSR: '4326',
+    f: 'json',
+  })
+  const r = await fetchWithTimeout(`${p.url}?${q}`, {}, 12000)
+  if (!r.ok) return null
+  const d = await r.json()
+  const feats = (d.features || []).filter((f) => f?.geometry?.rings?.length)
+  if (!feats.length) return null
+  // Keep the order the owner gave; Esri rings are [x=lng, y=lat], stored as [lat, lng].
+  feats.sort((a, b) => list.indexOf(a.attributes?.[p.apnField]) - list.indexOf(b.attributes?.[p.apnField]))
+  const parts = feats.map((f) => f.geometry.rings.map((ring) => ring.map(([x, y]) => [y, x])))
+  const areaSqft = Math.round(parts.reduce((s, rings) => s + rings.reduce((t, ring) => t + ringAreaSqft(ring), 0), 0))
+  return {
+    county: p.county,
+    apn: feats.map((f) => f.attributes?.[p.apnField]).join(', '),
+    apns: feats.map((f) => f.attributes?.[p.apnField]),
+    missing: list.filter((a) => !feats.some((f) => f.attributes?.[p.apnField] === a)),
+    siteAddress: feats[0].attributes?.[p.addressField] || null,
+    rings: parts.flat(),
+    parts,
+    areaSqft,
+    source: `${p.county} assessor GIS (lots chosen by the owner)`,
+  }
+}

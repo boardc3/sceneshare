@@ -9,6 +9,7 @@ import { ApiError, query, readJson, route, send } from './_lib/http.js'
 import { background, visitorId } from './_lib/log.js'
 import { LIGHT_KEYS, STYLE_KEYS } from './_lib/prompts.js'
 import { nearby, POI_VERSION } from './_lib/mapbox.js'
+import { parcelByApns } from './_lib/parcel.js'
 import { removeImages, storeImage } from './_lib/storage.js'
 import { aerial, isLocked, streetView } from './_lib/exterior.js'
 import { normalize } from './_lib/images.js'
@@ -80,7 +81,7 @@ async function read(req, res) {
   send(res, 200, { ok: true, owner, termsAccepted: accepted, property: owner && q.full === '1' ? p : publicView(p) })
 }
 
-const OPS = ['photos.order', 'exterior.fetch', 'design.create', 'design.finish', 'design.review', 'design.base', 'photo.base', 'photos.dropListing', 'design.delete', 'design.feature', 'version.pick', 'photo.hide', 'photo.delete', 'property.rename', 'property.delete']
+const OPS = ['photos.order', 'exterior.fetch', 'design.create', 'design.finish', 'design.review', 'design.base', 'photo.base', 'photos.dropListing', 'design.delete', 'design.feature', 'version.pick', 'photo.hide', 'photo.delete', 'property.rename', 'property.delete', 'parcel.set']
 
 async function write(req, res) {
   const body = await readJson(req)
@@ -127,6 +128,14 @@ async function write(req, res) {
     background(removeImages(doomed.photos.flatMap((ph) => [ph.src, ...ph.versions.map((v) => v.src)])).catch(() => {}))
     await logSubmission({ user, kind: 'property_delete', propertyId: id, lang })
     return send(res, 200, { ok: true, deleted: id })
+  }
+
+  // Owner names the lots (APNs); fetched once from the county before the home is updated.
+  let parcelSet = null
+  if (op === 'parcel.set') {
+    const cur = normalizeProperty(row.data)
+    parcelSet = cur.address ? await parcelByApns(cur.address, Array.isArray(body.apns) ? body.apns : []).catch(() => null) : null
+    if (!parcelSet) throw new ApiError(404, 'parcel_not_found', 'None of those parcel numbers were found for this county. Check them and try again.')
   }
 
   let design = null
@@ -233,6 +242,8 @@ async function write(req, res) {
         if (!p.photos.some((x) => x.id === body.photoId)) return false
         return removePhoto(p, body.photoId)
       }
+      case 'parcel.set':
+        return { ...p, parcel: parcelSet }
       case 'property.rename':
         return { ...p, nickname: String(body.name || '').trim().slice(0, 80) || null }
       case 'photo.hide': {
